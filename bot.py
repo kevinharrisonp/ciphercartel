@@ -14,9 +14,13 @@ Commands:
   /setrole [role]     - (admin) role to ping on notifications (omit to clear)
   /status             - show current notification settings
   /stopnotify         - (admin) disable automatic notifications
+
+Security news (see news.py): /setnewschannel, /setnewsrole, /stopnews,
+  /newssources, /togglesource, /setcvescore, /news, /cve
 """
 
 import os
+import copy
 import json
 import logging
 from datetime import datetime, timedelta, timezone
@@ -28,6 +32,8 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 from dotenv import load_dotenv
+
+import news
 
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
@@ -58,10 +64,21 @@ class Store:
     def save(self):
         self.path.write_text(json.dumps(self.data, indent=2))
 
+    DEFAULT_GUILD = {
+        # CTF notifications
+        "channel_id": None, "role_id": None, "sent": [],
+        # security news
+        "news_channel_id": None, "news_role_id": None,
+        "news_sources": None,      # None = all sources enabled
+        "news_seen": {}, "cve_min_cvss": None,
+    }
+
     def guild(self, gid: int) -> dict:
-        return self.data["guilds"].setdefault(
-            str(gid), {"channel_id": None, "role_id": None, "sent": []}
-        )
+        g = self.data["guilds"].setdefault(str(gid), {})
+        for k, v in self.DEFAULT_GUILD.items():
+            if k not in g:
+                g[k] = copy.deepcopy(v)
+        return g
 
 
 store = Store(DATA_FILE)
@@ -183,12 +200,14 @@ class CTFBot(discord.Client):
 
     async def setup_hook(self):
         await ctftime.start()
+        await news.setup(self, store)   # registers news commands + background loops
         await self.tree.sync()
         notifier.change_interval(minutes=CHECK_INTERVAL_MIN)
         notifier.start()
 
     async def close(self):
         await ctftime.close()
+        await news.close()
         await super().close()
 
     async def on_ready(self):
@@ -403,8 +422,10 @@ async def status(interaction: discord.Interaction):
     cfg = store.guild(interaction.guild_id)
     ch = f"<#{cfg['channel_id']}>" if cfg["channel_id"] else "not set"
     role = f"<@&{cfg['role_id']}>" if cfg["role_id"] else "none"
+    news_ch = f"<#{cfg['news_channel_id']}>" if cfg["news_channel_id"] else "not set"
     await interaction.response.send_message(
-        f"**Channel:** {ch}\n**Ping role:** {role}\n**Check interval:** every {CHECK_INTERVAL_MIN} min",
+        f"**CTF channel:** {ch}\n**CTF ping role:** {role}\n**CTF check interval:** every {CHECK_INTERVAL_MIN} min\n"
+        f"**News channel:** {news_ch}  (details: `/newssources`)",
         ephemeral=True,
         allowed_mentions=discord.AllowedMentions.none(),
     )
